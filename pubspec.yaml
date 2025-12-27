@@ -1,7 +1,7 @@
 name: mytaxtrail
 description: A simple expense tax tool
 publish_to: "none"
-version: 1.0.0+3
+version: 1.0.2+1
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
