@@ -16,7 +16,7 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    namespace = "com.mytaxtrail.app"
+    namespace = "com.myexpensetrail.app"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
@@ -39,7 +39,7 @@ signingConfigs {
     }
 
      defaultConfig {
-        applicationId = "com.mytaxtrail.app"
+        applicationId = "com.myexpensetrail.app"
         minSdk = flutter.minSdkVersion
         targetSdk = 35
         versionCode = flutter.versionCode

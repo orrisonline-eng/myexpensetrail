@@ -1,4 +1,4 @@
-package com.mytaxtrail.app
+package com.myexpensetrail.app
 
 import io.flutter.embedding.android.FlutterActivity
 

@@ -1,5 +1,4 @@
-// main.dart – MyTaxTrail with Expense + Income
-// pubspec.yaml must contain same packages as before plus path_provider, etc.
+// main.dart – MyExpenseTrail
 
 import 'dart:io';
 import 'dart:convert';
@@ -14,6 +13,13 @@ import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+// ignore: constant_identifier_names
+const int FREE_MONTHLY_ENTRIES = 5;
+// ignore: constant_identifier_names
+const int FREE_CSV_PER_MONTH = 1;
+// ignore: constant_identifier_names
+const int FREE_PDF_MONTH_INTERVAL = 3;
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const MyApp());
@@ -25,10 +31,10 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'MyTaxTrail',
+        title: 'MyExpenseTrail',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true),
-        home: const MyHomePage(title: 'Welcome to MyTaxTrail'),
+        home: const MyHomePage(title: 'Welcome to MyExpenseTrail'),
       );
 }
 
@@ -69,39 +75,6 @@ class Receipt {
       );
 }
 
-/// New model dedicated to Income entries (no image path needed)
-class IncomeEntry {
-  final String source;
-  final String amount;
-  final String date;
-  final String notes;
-  final String taxReference;
-
-  IncomeEntry({
-    required this.source,
-    required this.amount,
-    required this.date,
-    required this.notes,
-    this.taxReference = '',
-  });
-
-  Map<String, dynamic> toMap() => {
-        'source': source,
-        'amount': amount,
-        'date': date,
-        'notes': notes,
-        'taxReference': taxReference,
-      };
-
-  factory IncomeEntry.fromMap(Map<String, dynamic> m) => IncomeEntry(
-        source: m['source'] ?? '',
-        amount: m['amount'] ?? '',
-        date: m['date'] ?? '',
-        notes: m['notes'] ?? '',
-        taxReference: m['taxReference'] ?? '',
-      );
-}
-
 /*───────────────────────── Home State ──────────────────────────*/
 class MyHomePage extends StatefulWidget {
   const MyHomePage({super.key, required this.title});
@@ -112,7 +85,50 @@ class MyHomePage extends StatefulWidget {
 }
 
 class _MyHomePageState extends State<MyHomePage> {
-  /* ---------- EXISTING RECEIPT STATE ---------- */
+// ================= CSV EXPORT LIMIT HELPERS =================
+
+  static const String _csvMonthKey = 'csv_month';
+  static const String _csvCountKey = 'csv_count';
+
+  String _currentMonthKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month}';
+  }
+
+  Future<int> _csvExportsThisMonth() async {
+    final prefs = await SharedPreferences.getInstance();
+    final currentMonth = _currentMonthKey();
+
+    final savedMonth = prefs.getString(_csvMonthKey);
+    if (savedMonth != currentMonth) {
+      await prefs.setString(_csvMonthKey, currentMonth);
+      await prefs.setInt(_csvCountKey, 0);
+      return 0;
+    }
+
+    return prefs.getInt(_csvCountKey) ?? 0;
+  }
+
+  Future<bool> _canExportCsv() async {
+    if (_devMode) return true;
+
+    final count = await _csvExportsThisMonth();
+    return count < FREE_CSV_PER_MONTH;
+  }
+
+  Future<void> _incrementCsvExportCount() async {
+    final prefs = await SharedPreferences.getInstance();
+    final currentMonth = _currentMonthKey();
+
+    final savedMonth = prefs.getString(_csvMonthKey);
+    if (savedMonth != currentMonth) {
+      await prefs.setString(_csvMonthKey, currentMonth);
+      await prefs.setInt(_csvCountKey, 0);
+    }
+
+    final current = prefs.getInt(_csvCountKey) ?? 0;
+    await prefs.setInt(_csvCountKey, current + 1);
+  }
 
   DateTime? _lastPdfDate;
   static const String _lastPdfDateKey = 'lastPdfDate';
@@ -124,15 +140,11 @@ class _MyHomePageState extends State<MyHomePage> {
   final List<Receipt> _receipts = [];
   String? _lastSavedImagePath;
 
-  /* ---------- NEW: INCOME STATE --------------- */
-  final List<IncomeEntry> _incomes = [];
-
   /* ---------- Common State ---------- */
   final TextEditingController _taxRefController = TextEditingController();
 
   static const _receiptsKey = 'receipts_list';
-  static const _incomesKey = 'income_list';
-  static const _taxRefKey = 'tax_reference';
+  static const _taxRefKey = 'reference';
   static const String _currencyKey = 'currency';
 
   @override
@@ -152,45 +164,21 @@ class _MyHomePageState extends State<MyHomePage> {
     super.dispose();
   }
 
-  int _entriesThisMonth() {
-    final now = DateTime.now();
-    final receiptCount = _receipts.where((r) {
-      final date = DateTime.tryParse(r.date);
-      return date != null && date.year == now.year && date.month == now.month;
-    }).length;
-    final incomeCount = _incomes.where((i) {
-      final date = DateTime.tryParse(i.date);
-      return date != null && date.year == now.year && date.month == now.month;
-    }).length;
-    return receiptCount + incomeCount;
-  }
-
-  bool _canAddEntry() {
-    return _entriesThisMonth() < 10;
-  }
-
-  void _showUpgradeDialog() {
+  void _showCsvLimitDialog() {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Upgrade to Pro'),
+      builder: (_) => AlertDialog(
+        title: const Text('CSV limit reached'),
         content: const Text(
-          'You have reached the limit of 10 entries this month.\n\n'
-          'Upgrade to Pro for unlimited entries!',
+          '• 15 entries per month\n'
+          '• 1 CSV export per month\n'
+          '• 1 PDF report every 3 months\n\n'
+          'Upgrade to Pro for unlimited entries, CSV exports, and PDF reports.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Pro upgrade coming soon!')),
-              );
-            },
-            child: const Text('Upgrade'),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
           ),
         ],
       ),
@@ -210,7 +198,8 @@ class _MyHomePageState extends State<MyHomePage> {
               children: [
                 Icon(Icons.receipt_long, color: Colors.orange),
                 SizedBox(width: 8),
-                Expanded(child: Text('10 entries per month')),
+                Expanded(
+                    child: Text('$FREE_MONTHLY_ENTRIES entries per month')),
               ],
             ),
             SizedBox(height: 12),
@@ -218,7 +207,20 @@ class _MyHomePageState extends State<MyHomePage> {
               children: [
                 Icon(Icons.picture_as_pdf, color: Colors.red),
                 SizedBox(width: 8),
-                Expanded(child: Text('1 PDF report every 3 months')),
+                Expanded(
+                    child: Text(
+                        '1 PDF report every $FREE_PDF_MONTH_INTERVAL months')),
+              ],
+            ),
+            SizedBox(height: 16),
+            SizedBox(height: 16),
+            Row(
+              children: [
+                Icon(Icons.table_chart, color: Colors.blue),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text('1 CSV export per month'),
+                ),
               ],
             ),
             SizedBox(height: 16),
@@ -248,6 +250,8 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   bool _canGeneratePdf() {
+    if (_devMode) return true;
+
     if (_lastPdfDate == null) return true;
 
     final now = DateTime.now();
@@ -316,12 +320,7 @@ class _MyHomePageState extends State<MyHomePage> {
       totalExpenses += double.tryParse(r.amount) ?? 0;
     }
 
-    double totalIncome = 0;
-    for (final i in _incomes) {
-      totalIncome += double.tryParse(i.amount) ?? 0;
-    }
-
-    final netProfit = totalIncome - totalExpenses;
+    final netProfit = -totalExpenses; // since you have no income in this app
 
     pdf.addPage(
       pw.MultiPage(
@@ -353,8 +352,6 @@ class _MyHomePageState extends State<MyHomePage> {
                       style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
                   pw.SizedBox(height: 8),
                   pw.Text(
-                      'Total Income: $_currency${totalIncome.toStringAsFixed(2)}'),
-                  pw.Text(
                       'Total Expenses: $_currency${totalExpenses.toStringAsFixed(2)}'),
                   pw.Divider(),
                   pw.Text(
@@ -370,6 +367,7 @@ class _MyHomePageState extends State<MyHomePage> {
             if (_receipts.isEmpty)
               pw.Text('No expenses recorded.')
             else
+              // ignore: deprecated_member_use
               pw.Table.fromTextArray(
                 headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
                 headers: ['Date', 'Type', 'Amount', 'Info'],
@@ -381,44 +379,41 @@ class _MyHomePageState extends State<MyHomePage> {
                         ])
                     .toList(),
               ),
-            pw.SizedBox(height: 20),
-            pw.Header(
-                level: 1,
-                child: pw.Text('Income (${_incomes.length} entries)')),
-            if (_incomes.isEmpty)
-              pw.Text('No income recorded.')
-            else
-              pw.Table.fromTextArray(
-                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                headers: ['Date', 'Source', 'Amount', 'Notes'],
-                data: _incomes
-                    .map((i) => [
-                          i.date,
-                          i.source,
-                          '$_currency${i.amount}',
-                          i.notes,
-                        ])
-                    .toList(),
-              ),
           ];
         },
       ),
     );
 
+    // Save PDF to file
+    final dir = await getApplicationDocumentsDirectory();
+    final fileName =
+        'TaxTrail_Report_${DateTime.now().millisecondsSinceEpoch}.pdf';
+    final filePath = '${dir.path}/$fileName';
+    final file = File(filePath);
+    await file.writeAsBytes(await pdf.save());
+
+// Update last PDF date
     _lastPdfDate = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_lastPdfDateKey, _lastPdfDate!.toIso8601String());
 
-    await Printing.layoutPdf(
-      onLayout: (PdfPageFormat format) async => pdf.save(),
-      name:
-          'TaxTrail_Report_$_currency {DateTime.now().millisecondsSinceEpoch}.pdf',
+// Share the PDF via email, etc.
+    await Share.shareXFiles(
+      [XFile(filePath)],
+      subject: 'TaxTrail Expense Report',
+      text: 'Please find my expense report attached.',
+      sharePositionOrigin: _shareOrigin(),
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('PDF report generated!')),
     );
   }
 
   /*────────────────────── Data load/save ─────────────────────*/
   Future<void> _loadAllData() async {
-    await Future.wait([_loadTaxReference(), _loadReceipts(), _loadIncome()]);
+    await Future.wait([_loadTaxReference(), _loadReceipts()]);
 
     // Load last PDF date
     final prefs = await SharedPreferences.getInstance();
@@ -501,23 +496,6 @@ class _MyHomePageState extends State<MyHomePage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
         _receiptsKey, _receipts.map((r) => jsonEncode(r.toMap())).toList());
-  }
-
-  /* Income persistence */
-  Future<void> _loadIncome() async {
-    final prefs = await SharedPreferences.getInstance();
-    final list = prefs.getStringList(_incomesKey) ?? [];
-    setState(() {
-      _incomes
-        ..clear()
-        ..addAll(list.map((e) => IncomeEntry.fromMap(jsonDecode(e))));
-    });
-  }
-
-  Future<void> _saveIncome() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(
-        _incomesKey, _incomes.map((i) => jsonEncode(i.toMap())).toList());
   }
 
   /*────────────────────── Helpers ─────────────────────*/
@@ -616,80 +594,37 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /*────────────────────── INCOME FLOW (new) ─────────────────────*/
-  Future<void> _addIncome() async {
-    final data = await _showIncomeDialog();
-    if (data == null) return;
+  Future<void> _exportAndShareCsv() async {
+    // Check limit first (unless dev mode is on)
+    if (!_devMode && !await _canExportCsv()) {
+      _showCsvLimitDialog();
+      return; // ← STOP HERE if limit reached
+    }
 
-    final entry = IncomeEntry(
-      source: data['source']!,
-      amount: data['amount']!,
-      date: data['date']!,
-      notes: data['notes']!,
-      taxReference: _taxRefController.text,
-    );
-    setState(() => _incomes.add(entry));
-    await _saveIncome();
-    await _exportIncomeCsv();
+    // Export the CSV
+    await _exportReceiptCsv();
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Income saved')));
-  }
+    // Increment count (only if not in dev mode)
+    if (!_devMode) {
+      await _incrementCsvExportCount();
+    }
 
-  Future<Map<String, String>?> _showIncomeDialog() async {
-    final src = TextEditingController();
-    final amt = TextEditingController();
-    final date =
-        TextEditingController(text: DateTime.now().toString().split(' ')[0]);
-    final notes = TextEditingController();
-
-    return showDialog<Map<String, String>>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Income Details'),
-        content: SingleChildScrollView(
-          child: Column(children: [
-            TextField(
-                controller: src,
-                decoration: const InputDecoration(labelText: 'Source')),
-            TextField(
-              controller: amt,
-              decoration: const InputDecoration(labelText: 'Amount'),
-              keyboardType: TextInputType.number,
-            ),
-            TextField(
-                controller: date,
-                decoration: const InputDecoration(labelText: 'Date')),
-            TextField(
-                controller: notes,
-                decoration: const InputDecoration(labelText: 'Notes')),
-          ]),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, {
-              'source': src.text.isEmpty ? 'Income' : src.text,
-              'amount': amt.text,
-              'date': date.text,
-              'notes': notes.text,
-            }),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
+    // Share the file
+    await _shareCSV('expense_receipts.csv');
   }
 
   /*────────────────────── CSV Export ─────────────────────*/
   Future<void> _exportReceiptCsv() async {
+    if (!_devMode && !await _canExportCsv()) {
+      _showCsvLimitDialog();
+      return;
+    }
+
     try {
       final rows = <List<dynamic>>[
-        ['Tax Ref', 'File', 'Type', 'Amount', 'Date', 'Notes']
+        ['Reference', 'File', 'Type', 'Amount', 'Date', 'Notes']
       ];
+
       for (var r in _receipts) {
         rows.add([
           r.taxReference,
@@ -697,31 +632,17 @@ class _MyHomePageState extends State<MyHomePage> {
           r.receiptType,
           r.amount,
           r.date,
-          r.otherInfo
+          r.otherInfo,
         ]);
       }
+
       final csv = const ListToCsvConverter().convert(rows);
       final dir = await getApplicationDocumentsDirectory();
-      await File('${dir.path}/taxtrail_receipts.csv').writeAsString(csv);
+      await File('${dir.path}/expense_receipts.csv').writeAsString(csv);
+
+      if (!_devMode) await _incrementCsvExportCount();
     } catch (e) {
       print('CSV error: $e');
-    }
-  }
-
-  Future<void> _exportIncomeCsv() async {
-    try {
-      final rows = <List<dynamic>>[
-        ['Tax Ref', 'Source', 'Amount', 'Date', 'Notes']
-      ];
-      for (var i in _incomes) {
-        rows.add([i.taxReference, i.source, i.amount, i.date, i.notes]);
-      }
-      final csv = const ListToCsvConverter().convert(rows);
-      final dir = await getApplicationDocumentsDirectory();
-      await File('$_currency {dir.path}/taxtrail_income.csv')
-          .writeAsString(csv);
-    } catch (e) {
-      print('CSV error: $_currency e');
     }
   }
 
@@ -790,7 +711,6 @@ class _MyHomePageState extends State<MyHomePage> {
             const SizedBox(height: 16),
             _receiptSection(),
             const SizedBox(height: 16),
-            _incomeSection(),
             const SizedBox(height: 40),
           ],
         ),
@@ -803,7 +723,7 @@ class _MyHomePageState extends State<MyHomePage> {
         color: Colors.grey[100],
         padding: const EdgeInsets.all(20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Tax Reference',
+          const Text('Reference',
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
@@ -812,7 +732,7 @@ class _MyHomePageState extends State<MyHomePage> {
           TextField(
             controller: _taxRefController,
             decoration: InputDecoration(
-              hintText: 'Enter your tax reference...',
+              hintText: 'Enter your reference...',
               filled: true,
               fillColor: Colors.white,
               border:
@@ -834,13 +754,8 @@ class _MyHomePageState extends State<MyHomePage> {
           const SizedBox(height: 16),
           _fullWidthBtn(Icons.camera_alt, 'Capture Receipt',
               _captureAndSaveImage, Colors.teal),
-          _fullWidthBtn(Icons.add, 'Record Income', _addIncome, Colors.green),
-          const SizedBox(height: 12),
-          _fullWidthBtn(Icons.share, 'Share Receipt CSV',
-              () => _shareCSV('taxtrail_receipts.csv'), Colors.blue),
-          _fullWidthBtn(Icons.share, 'Share Income CSV',
-              () => _shareCSV('taxtrail_income.csv'), Colors.indigo),
-          const SizedBox(height: 12),
+          _fullWidthBtn(Icons.file_download, 'Export Receipt CSV',
+              _exportAndShareCsv, Colors.blue),
           _fullWidthBtn(
               Icons.image,
               'Open Last Receipt Image',
@@ -849,7 +764,7 @@ class _MyHomePageState extends State<MyHomePage> {
           const SizedBox(height: 12),
           _fullWidthBtn(
             Icons.picture_as_pdf,
-            'Generate PDF Report',
+            'Export PDF Report',
             _generatePdfReport,
             Colors.black,
           ),
@@ -913,44 +828,6 @@ class _MyHomePageState extends State<MyHomePage> {
               setState(() => _receipts.removeAt(idx));
               await _saveReceipts();
               await _exportReceiptCsv();
-            },
-          ),
-        ),
-      );
-
-  Widget _incomeSection() => _genericListSection(
-        title: 'Your Income',
-        count: _incomes.length,
-        emptyHint: 'Tap "Record Income" to add one!',
-        child: ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: _incomes.length,
-          itemBuilder: (_, i) => _incomeTile(_incomes[i], i),
-        ),
-      );
-
-  Widget _incomeTile(IncomeEntry e, int idx) => Card(
-        margin: const EdgeInsets.only(bottom: 12),
-        child: ListTile(
-          leading: const Icon(Icons.attach_money, color: Colors.green),
-          title: Text(e.source,
-              style: const TextStyle(fontWeight: FontWeight.bold)),
-          subtitle:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Amount: $_currency {e.amount}'),
-            Text('Date: $_currency {e.date}',
-                style: const TextStyle(fontSize: 12)),
-            if (e.notes.isNotEmpty)
-              Text('Notes: $_currency {e.notes}',
-                  style: const TextStyle(fontSize: 12)),
-          ]),
-          trailing: IconButton(
-            icon: const Icon(Icons.delete, color: Colors.red),
-            onPressed: () async {
-              setState(() => _incomes.removeAt(idx));
-              await _saveIncome();
-              await _exportIncomeCsv();
             },
           ),
         ),
