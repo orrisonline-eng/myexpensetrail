@@ -19,6 +19,8 @@ dependencies:
   flutter_launcher_icons: ^0.13.1
   pdf: ^3.10.7  
   printing: ^5.11.1 
+  in_app_purchase: ^3.2.0
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:

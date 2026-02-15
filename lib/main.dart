@@ -1,81 +1,53 @@
-// main.dart – MyExpenseTrail
+/*
+  MyExpenseTrail
+  --------------
+  Entry point for the MyExpenseTrail application.
+
+  Purpose:
+  - App bootstrap and global configuration
+  - Initialises Flutter bindings
+  - Sets up In-App Purchases (Pro features)
+  - Launches the main application widget
+  Project: ExpenseTrail
+*/
 
 import 'dart:io';
-import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'purchase_service.dart'; // Your purchase handling
+import 'pro_limits.dart'; // Your limits handling
+import 'package:path_provider/path_provider.dart';
+import 'package:csv/csv.dart';
+// ignore: unused_import
+import 'package:printing/printing.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
-import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:open_file/open_file.dart';
-import 'package:csv/csv.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+import 'legal_links.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-// ignore: constant_identifier_names
-const int FREE_MONTHLY_ENTRIES = 5;
-// ignore: constant_identifier_names
-const int FREE_CSV_PER_MONTH = 1;
-// ignore: constant_identifier_names
-const int FREE_PDF_MONTH_INTERVAL = 3;
+
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const MyApp());
+  runApp(const MyExpenseTrailApp());
 }
 
-/*────────────────────────── App Shell ──────────────────────────*/
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
-
+class MyExpenseTrailApp extends StatelessWidget {
+  const MyExpenseTrailApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'MyExpenseTrail',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true),
-        home: const MyHomePage(title: 'Welcome to MyExpenseTrail'),
-      );
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'MyExpenseTrail',
+      theme: ThemeData(primarySwatch: Colors.teal, useMaterial3: true),
+      home: const MyHomePage(title: 'Welcome to MyExpenseTrail'),
+    );
+  }
 }
 
-/*────────────────────────── Models ─────────────────────────────*/
-class Receipt {
-  final String filename;
-  final String receiptType;
-  final String amount;
-  final String date;
-  final String otherInfo;
-  final String taxReference;
-
-  Receipt({
-    required this.filename,
-    required this.receiptType,
-    required this.amount,
-    required this.date,
-    required this.otherInfo,
-    this.taxReference = '',
-  });
-
-  Map<String, dynamic> toMap() => {
-        'filename': filename,
-        'receiptType': receiptType,
-        'amount': amount,
-        'date': date,
-        'otherInfo': otherInfo,
-        'taxReference': taxReference,
-      };
-
-  factory Receipt.fromMap(Map<String, dynamic> m) => Receipt(
-        filename: m['filename'] ?? '',
-        receiptType: m['receiptType'] ?? '',
-        amount: m['amount'] ?? '',
-        date: m['date'] ?? '',
-        otherInfo: m['otherInfo'] ?? '',
-        taxReference: m['taxReference'] ?? '',
-      );
-}
-
-/*───────────────────────── Home State ──────────────────────────*/
 class MyHomePage extends StatefulWidget {
   const MyHomePage({super.key, required this.title});
   final String title;
@@ -85,228 +57,406 @@ class MyHomePage extends StatefulWidget {
 }
 
 class _MyHomePageState extends State<MyHomePage> {
-// ================= CSV EXPORT LIMIT HELPERS =================
+  // ignore: unused_field
+  bool _isProUser = false;
+  final TextEditingController _employeeNumberController =
+      TextEditingController();
 
-  static const String _csvMonthKey = 'csv_month';
-  static const String _csvCountKey = 'csv_count';
-
-  String _currentMonthKey() {
-    final now = DateTime.now();
-    return '${now.year}-${now.month}';
-  }
-
-  Future<int> _csvExportsThisMonth() async {
-    final prefs = await SharedPreferences.getInstance();
-    final currentMonth = _currentMonthKey();
-
-    final savedMonth = prefs.getString(_csvMonthKey);
-    if (savedMonth != currentMonth) {
-      await prefs.setString(_csvMonthKey, currentMonth);
-      await prefs.setInt(_csvCountKey, 0);
-      return 0;
-    }
-
-    return prefs.getInt(_csvCountKey) ?? 0;
-  }
-
-  Future<bool> _canExportCsv() async {
-    if (_devMode) return true;
-
-    final count = await _csvExportsThisMonth();
-    return count < FREE_CSV_PER_MONTH;
-  }
-
-  Future<void> _incrementCsvExportCount() async {
-    final prefs = await SharedPreferences.getInstance();
-    final currentMonth = _currentMonthKey();
-
-    final savedMonth = prefs.getString(_csvMonthKey);
-    if (savedMonth != currentMonth) {
-      await prefs.setString(_csvMonthKey, currentMonth);
-      await prefs.setInt(_csvCountKey, 0);
-    }
-
-    final current = prefs.getInt(_csvCountKey) ?? 0;
-    await prefs.setInt(_csvCountKey, current + 1);
-  }
-
-  DateTime? _lastPdfDate;
-  static const String _lastPdfDateKey = 'lastPdfDate';
-  bool _devMode = false; // Long-press title to toggle
-  String _currency = '£'; // Default currency
+  final List<Receipt> _receipts = [];
+  String? _lastSavedImagePath;
+  String _currency = '£';
   final List<String> _currencies = ['£', '\$', '€', '¥', '₹', 'R'];
 
   final ImagePicker _picker = ImagePicker();
-  final List<Receipt> _receipts = [];
-  String? _lastSavedImagePath;
 
-  /* ---------- Common State ---------- */
-  final TextEditingController _taxRefController = TextEditingController();
+  // Limits and export helpers
+  // ignore: unused_field, constant_identifier_names
+  static const int FREE_MONTHLY_ENTRIES = 5;
+  // ignore: constant_identifier_names
+  static const int FREE_CSV_PER_MONTH = 1;
+  // ignore: constant_identifier_names
+  static const int FREE_PDF_MONTH_INTERVAL = 3;
 
-  static const _receiptsKey = 'receipts_list';
-  static const _taxRefKey = 'reference';
-  static const String _currencyKey = 'currency';
+  static const String _kCsvMonthKey = 'csv_month';
+  static const String _kCsvCountKey = 'csv_count';
+  static const String _lastPdfDateKey = 'lastPdfDate';
+
+  DateTime? _lastPdfDate;
+  bool _devMode = false;
 
   @override
   void initState() {
     super.initState();
-    _loadAllData();
+    _initApp();
+  }
 
-    // Show limits info when app opens
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _showFreeLimitsInfo();
+  Future<void> _initApp() async {
+    await PurchaseService.instance.initialize();
+    bool isPro = await ProLimits.isPro();
+    setState(() {
+      _isProUser = isPro;
     });
+    await _loadAllData();
+  }
+
+  Future<void> _loadAllData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final lastPdfStr = prefs.getString(_lastPdfDateKey);
+    if (lastPdfStr != null) _lastPdfDate = DateTime.tryParse(lastPdfStr);
   }
 
   @override
   void dispose() {
-    _taxRefController.dispose();
+    _employeeNumberController.dispose();
     super.dispose();
   }
 
-  void _showCsvLimitDialog() {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('CSV limit reached'),
-        content: const Text(
-          '• 15 entries per month\n'
-          '• 1 CSV export per month\n'
-          '• 1 PDF report every 3 months\n\n'
-          'Upgrade to Pro for unlimited entries, CSV exports, and PDF reports.',
+  // ---------------- UI BUILD ----------------
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: GestureDetector(
+          onLongPress: () {
+            setState(() {
+              _devMode = !_devMode;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(_devMode
+                  ? '🔓 DEV MODE ON - All limits bypassed!'
+                  : '🔒 Dev Mode OFF - Limits active'),
+              backgroundColor: _devMode ? Colors.green : Colors.red,
+              duration: const Duration(seconds: 2),
+            ));
+          },
+          child: Text(widget.title),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
+        backgroundColor: Colors.teal,
+          actions: [
+  IconButton(
+    // ignore: prefer_const_constructors
+    icon: Icon(Icons.upgrade, color: Colors.white),
+    tooltip: 'Upgrade to Pro',
+    onPressed: () => _showUpgrade(
+      'Upgrade to Pro for unlimited CSV exports and PDF reports!'
+    ),
+  ),
+  DropdownButton<String>(
+    value: _currency,
+    dropdownColor: Colors.teal,
+    iconEnabledColor: Colors.white,
+    underline: const SizedBox(),
+    items: _currencies
+        .map((c) => DropdownMenuItem(
+              value: c,
+              child: Text(c,
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 18)),
+            ))
+        .toList(),
+     onChanged: (value) {
+        if (value != null) {
+          setState(() {
+            _currency = value;
+          });
+        }
+      },
+    ),
+    const SizedBox(width: 8),
+],
       ),
-    );
-  }
-
-  void _showFreeLimitsInfo() {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Free Version Limits'),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+      body: SingleChildScrollView(
+        child: Column(
           children: [
-            Row(
-              children: [
-                Icon(Icons.receipt_long, color: Colors.orange),
-                SizedBox(width: 8),
-                Expanded(
-                    child: Text('$FREE_MONTHLY_ENTRIES entries per month')),
-              ],
-            ),
-            SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(Icons.picture_as_pdf, color: Colors.red),
-                SizedBox(width: 8),
-                Expanded(
-                    child: Text(
-                        '1 PDF report every $FREE_PDF_MONTH_INTERVAL months')),
-              ],
-            ),
-            SizedBox(height: 16),
-            SizedBox(height: 16),
-            Row(
-              children: [
-                Icon(Icons.table_chart, color: Colors.blue),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text('1 CSV export per month'),
-                ),
-              ],
-            ),
-            SizedBox(height: 16),
-            Text(
-              'Upgrade to Pro for unlimited entries and PDF reports!',
-              style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey),
-            ),
+            _employeeNumberSection(),
+            _actionButtons(),
+            const SizedBox(height: 16),
+            _receiptSection(),
+            const LegalLinks(),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Pro upgrade coming soon!')),
-              );
-            },
-            child: const Text('Upgrade to Pro'),
-          ),
-        ],
       ),
     );
   }
 
-  bool _canGeneratePdf() {
-    if (_devMode) return true;
+  // ---------------- Employee Number Section ----------------
+  Widget _employeeNumberSection() => Container(
+        color: Colors.grey[100],
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text(
+            'Employee Number',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: Colors.teal,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _employeeNumberController,
+            decoration: InputDecoration(
+              hintText: 'Enter your Employee Number...',
+              filled: true,
+              fillColor: Colors.white,
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+          ),
+        ]),
+      );
 
-    if (_lastPdfDate == null) return true;
+  // ---------------- Action Buttons ----------------
+  Widget _actionButtons() => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Quick Actions',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.teal)),
+          const SizedBox(height: 16),
+          _fullWidthBtn(Icons.camera_alt, 'Capture Receipt',
+              _captureAndSaveImage, Colors.teal),
+          _fullWidthBtn(Icons.file_download, 'Export Receipt CSV',
+              _exportReceiptCsv, Colors.blue),
+          _fullWidthBtn(Icons.image, 'Open Last Receipt Image', _openLastImage,
+              Colors.orange),
+          const SizedBox(height: 12),
+          _fullWidthBtn(Icons.picture_as_pdf, 'Export PDF Report',
+              _generatePdfReport, Colors.black),
+        ]),
+      );
 
-    final now = DateTime.now();
-    final monthsSinceLastPdf = (now.year - _lastPdfDate!.year) * 12 +
-        (now.month - _lastPdfDate!.month);
+  Widget _fullWidthBtn(IconData ic, String txt, VoidCallback fn, Color col) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: SizedBox(
+          width: double.infinity,
+          height: 56,
+          child: ElevatedButton.icon(
+            onPressed: fn,
+            icon: Icon(ic),
+            label: Text(txt),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: col,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+      );
 
-    return monthsSinceLastPdf >= 3;
+  // ---------------- Receipt List Section ----------------
+  Widget _receiptSection() => _genericListSection(
+        title: 'Your Receipts',
+        count: _receipts.length,
+        emptyHint: 'Tap "Capture Receipt" to get started!',
+        child: ListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: _receipts.length,
+          itemBuilder: (_, i) {
+            final r = _receipts[i];
+            return _receiptTile(r, i);
+          },
+        ),
+      );
+
+  Widget _receiptTile(Receipt r, int idx) => Card(
+        margin: const EdgeInsets.only(bottom: 12),
+        child: ListTile(
+          leading: const Icon(Icons.receipt_long, color: Colors.teal),
+          title: Text(r.receiptType,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Amount: $_currency${r.amount}'),
+              Text('Date: ${r.date}'),
+              if (r.otherInfo.isNotEmpty)
+                Text('Notes: ${r.otherInfo}',
+                    style: const TextStyle(fontSize: 12)),
+            ],
+          ),
+          trailing: IconButton(
+            icon: const Icon(Icons.delete, color: Colors.red),
+            onPressed: () async {
+              setState(() => _receipts.removeAt(idx));
+              await _saveReceipts();
+              await _exportReceiptCsv();
+            },
+          ),
+        ),
+      );
+
+  Widget _genericListSection(
+      {required String title,
+      required int count,
+      required Widget child,
+      required String emptyHint}) {
+    final isEmpty = count == 0;
+    return Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.teal)),
+          Text('$_currency count', style: const TextStyle(color: Colors.grey)),
+        ]),
+        const SizedBox(height: 16),
+        if (isEmpty)
+          Container(
+            padding: const EdgeInsets.all(40),
+            decoration: BoxDecoration(
+                color: Colors.grey[100],
+                borderRadius: BorderRadius.circular(12)),
+            child: Column(
+              children: [
+                Icon(Icons.insert_drive_file,
+                    size: 64, color: Colors.grey[400]),
+                const SizedBox(height: 16),
+                Text(emptyHint,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.grey)),
+              ],
+            ),
+          )
+        else
+          child,
+      ]),
+    );
   }
 
-  void _showPdfLimitDialog() {
-    final nextAvailable =
-        DateTime(_lastPdfDate!.year, _lastPdfDate!.month + 3, 1);
-    final monthName = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec'
-    ][nextAvailable.month - 1];
+  // ---------------- Capture Receipt Image ----------------
+  Future<void> _captureAndSaveImage() async {
+    try {
+      final XFile? picked =
+          await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+      if (picked == null) return;
 
-    showDialog(
+      final data = await _showExpenseDialog();
+      if (data == null) return;
+
+      final dir = await getApplicationDocumentsDirectory();
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final fileBase = data['receiptType']!.replaceAll(' ', '_');
+      final fileName = '${fileBase}_$ts.jpg';
+      final savedPath = '${dir.path}/$fileName';
+      await File(picked.path).copy(savedPath);
+
+      final rec = Receipt(
+        filename: fileName,
+        receiptType: data['receiptType']!,
+        amount: data['amount']!,
+        date: data['date']!,
+        otherInfo: data['otherInfo']!,
+      );
+
+      setState(() {
+        _receipts.add(rec);
+        _lastSavedImagePath = savedPath;
+      });
+
+      await _saveReceipts();
+      // ignore: use_build_context_synchronously
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Saved: $_currency $fileName')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Error: $_currency $e')));
+    }
+  }
+
+  Future<Map<String, String>?> _showExpenseDialog() async {
+    final type = TextEditingController();
+    final amt = TextEditingController();
+    final date =
+        TextEditingController(text: DateTime.now().toString().split(' ')[0]);
+    final notes = TextEditingController();
+
+    return showDialog<Map<String, String>>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('PDF Limit Reached'),
-        content: Text(
-          'Free version allows 1 PDF report every 3 months.\n\n'
-          'Your next PDF will be available in $monthName ${nextAvailable.year}.\n\n'
-          'Upgrade to Pro for unlimited PDF reports!',
+      builder: (_) => AlertDialog(
+        title: const Text('Receipt Details'),
+        content: SingleChildScrollView(
+          child: Column(children: [
+            TextField(
+                controller: type,
+                decoration: const InputDecoration(labelText: 'Type')),
+            TextField(
+                controller: amt,
+                decoration: const InputDecoration(labelText: 'Amount'),
+                keyboardType: TextInputType.number),
+            TextField(
+                controller: date,
+                decoration: const InputDecoration(labelText: 'Date')),
+            TextField(
+                controller: notes,
+                decoration: const InputDecoration(labelText: 'Notes')),
+          ]),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Pro upgrade coming soon!')),
-              );
-            },
-            child: const Text('Upgrade to Pro'),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, {
+              'receiptType': type.text.isEmpty ? 'Receipt' : type.text,
+              'amount': amt.text,
+              'date': date.text,
+              'otherInfo': notes.text,
+            }),
+            child: const Text('Save'),
           ),
         ],
       ),
     );
   }
 
+  // ---------------- Export CSV ----------------
+  Future<void> _exportReceiptCsv() async {
+    if (!_devMode && !await _canExportCsv()) {
+      _showCsvLimitReachedDialog('expenses');
+      return;
+    }
+    try {
+      final rows = <List<dynamic>>[
+        ['File', 'Type', 'Amount', 'Date', 'Notes']
+      ];
+      for (var r in _receipts) {
+        rows.add([r.filename, r.receiptType, r.amount, r.date, r.otherInfo]);
+      }
+      final csv = const ListToCsvConverter().convert(rows);
+      final dir = await getApplicationDocumentsDirectory();
+      await File('${dir.path}/expense_receipts.csv').writeAsString(csv);
+      if (!_devMode) await _incrementCsvExportCount();
+    } catch (e) {
+      // ignore: avoid_print
+      print('CSV error: $e');
+    }
+  }
+
+  // ignore: unused_element
+  Future<void> _shareCSV(String filename) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final path = '${dir.path}/$filename';
+    if (await File(path).exists()) {
+      await Share.shareXFiles([XFile(path)],
+          sharePositionOrigin: _shareOrigin());
+    } else {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('File not found')));
+    }
+  }
+
+  // ---------------- Generate PDF Report ----------------
   Future<void> _generatePdfReport() async {
     if (!_canGeneratePdf()) {
       _showPdfLimitDialog();
@@ -320,7 +470,7 @@ class _MyHomePageState extends State<MyHomePage> {
       totalExpenses += double.tryParse(r.amount) ?? 0;
     }
 
-    final netProfit = -totalExpenses; // since you have no income in this app
+    final netProfit = -totalExpenses; // No income in this app
 
     pdf.addPage(
       pw.MultiPage(
@@ -331,7 +481,7 @@ class _MyHomePageState extends State<MyHomePage> {
             pw.Header(
               level: 0,
               child: pw.Text(
-                'TaxTrail Financial Report',
+                'ExpenseTrail Expense Report',
                 style:
                     pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold),
               ),
@@ -376,6 +526,7 @@ class _MyHomePageState extends State<MyHomePage> {
                           r.date,
                           r.receiptType,
                           '$_currency${r.amount}',
+                          r.otherInfo,
                         ])
                     .toList(),
               ),
@@ -384,494 +535,272 @@ class _MyHomePageState extends State<MyHomePage> {
       ),
     );
 
-    // Save PDF to file
     final dir = await getApplicationDocumentsDirectory();
-    final fileName =
-        'TaxTrail_Report_${DateTime.now().millisecondsSinceEpoch}.pdf';
-    final filePath = '${dir.path}/$fileName';
-    final file = File(filePath);
+    final filename =
+        'ExpenseTrail_Report_${DateTime.now().millisecondsSinceEpoch}.pdf';
+    final filepath = '${dir.path}/$filename';
+    final file = File(filepath);
     await file.writeAsBytes(await pdf.save());
 
-// Update last PDF date
     _lastPdfDate = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_lastPdfDateKey, _lastPdfDate!.toIso8601String());
 
-// Share the PDF via email, etc.
-    await Share.shareXFiles(
-      [XFile(filePath)],
-      subject: 'TaxTrail Expense Report',
-      text: 'Please find my expense report attached.',
-      sharePositionOrigin: _shareOrigin(),
-    );
+    await Share.shareXFiles([XFile(filepath)],
+        subject: 'ExpenseTrail Expense Report',
+        text: 'Please find my expense report attached.',
+        sharePositionOrigin: _shareOrigin());
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('PDF report generated!')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('PDF report generated!')));
   }
 
-  /*────────────────────── Data load/save ─────────────────────*/
-  Future<void> _loadAllData() async {
-    await Future.wait([_loadTaxReference(), _loadReceipts()]);
-
-    // Load last PDF date
+  // ---------------- Limit and dialog helpers ----------------
+  Future<bool> _canExportCsv() async {
+    if (_devMode) return true;
     final prefs = await SharedPreferences.getInstance();
-    final lastPdfStr = prefs.getString(_lastPdfDateKey);
-    if (lastPdfStr != null) {
-      _lastPdfDate = DateTime.tryParse(lastPdfStr);
+    final currentMonth = _currentMonthKey();
+    final savedMonth = prefs.getString(_kCsvMonthKey);
+    int count = prefs.getInt(_kCsvCountKey) ?? 0;
+    if (savedMonth != currentMonth) {
+      await prefs.setString(_kCsvMonthKey, currentMonth);
+      await prefs.setInt(_kCsvCountKey, 0);
+      return true;
     }
-
-    // Load currency preference
-    final savedCurrency = prefs.getString(_currencyKey);
-    if (savedCurrency != null) {
-      _currency = savedCurrency;
-    }
+    return count < FREE_CSV_PER_MONTH;
   }
 
-  void _toggleDevMode() {
-    setState(() {
-      _devMode = !_devMode;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_devMode
-            ? '🔓 Dev Mode ON - No limits'
-            : '🔒 Dev Mode OFF - Limits active'),
-        duration: const Duration(seconds: 2),
+  String _currentMonthKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month}';
+  }
+
+  Future<void> _incrementCsvExportCount() async {
+    final prefs = await SharedPreferences.getInstance();
+    final currentMonth = _currentMonthKey();
+    final savedMonth = prefs.getString(_kCsvMonthKey);
+    if (savedMonth != currentMonth) {
+      await prefs.setString(_kCsvMonthKey, currentMonth);
+      await prefs.setInt(_kCsvCountKey, 0);
+    }
+    final currentCount = prefs.getInt(_kCsvCountKey) ?? 0;
+    await prefs.setInt(_kCsvCountKey, currentCount + 1);
+  }
+
+  bool _canGeneratePdf() {
+    if (_devMode) return true;
+    if (_lastPdfDate == null) return true;
+    final now = DateTime.now();
+    final monthsSinceLastPdf = (now.year - _lastPdfDate!.year) * 12 +
+        (now.month - _lastPdfDate!.month);
+    return monthsSinceLastPdf >= FREE_PDF_MONTH_INTERVAL;
+  }
+
+  void _showCsvLimitReachedDialog(String what) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usage limit reached'),
+        content: Text(
+            'You have reached your CSV export limit for this month.\n\nTo continue sharing $what as CSV, please upgrade.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Upgrade flow coming soon!')));
+            },
+            child: const Text('Upgrade'),
+          ),
+        ],
       ),
     );
   }
 
-  Future<void> _saveCurrency(String currency) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_currencyKey, currency);
-    setState(() {
-      _currency = currency;
-    });
+  void _showUpgrade(String msg, {bool isFromUpgrade = false}) {
+  // Don't show upgrade dialog if we're already showing one from an upgrade attempt
+  if (isFromUpgrade) {
+    // Maybe show a different message or just return
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Already showing upgrade options')),
+    );
+    return;
   }
 
-  Future<void> _loadTaxReference() async {
-    final prefs = await SharedPreferences.getInstance();
-    _taxRefController.text = prefs.getString(_taxRefKey) ?? '';
+  showDialog(
+    context: context,
+    builder: (_) => AlertDialog(
+      title: const Text('Upgrade to Pro'),
+      content: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(msg),
+            const SizedBox(height: 16),
+            const Text(
+              'MyExpenseTrail Pro – \$2.99 per month',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Auto-renewable subscription.\n'
+              'Payment will be charged to your Apple ID account at confirmation of purchase.\n'
+              'Subscription renews automatically unless cancelled at least 24 hours before the end of the current period.\n'
+              'You can manage or cancel your subscription in your App Store account settings.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () {
+                // Make sure termsUrl is defined
+                // ignore: prefer_const_declarations
+                final termsUrl = 'https://your-terms-url.com'; // Define this properly
+                launchUrl(Uri.parse(termsUrl));
+              },
+              child: const Text('Terms of Use'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Not now'),
+        ),
+        TextButton(
+          onPressed: () async {
+            Navigator.pop(context);
+            await PurchaseService.instance.restorePurchases();
+          },
+          child: const Text('Restore'),
+        ),
+        ElevatedButton(
+          onPressed: () {
+            Navigator.pop(context);
+            // This now passes true to prevent recursion
+            _showUpgrade(
+              'Upgrade to Pro for unlimited CSV exports and PDF reports!',
+              isFromUpgrade: true,
+            );
+          },
+          child: const Text('Upgrade'),
+        ),
+      ],
+    ),
+  );
+}
+
+  void _showPdfLimitDialog() {
+    final nextAvailable = DateTime(
+        _lastPdfDate!.year, _lastPdfDate!.month + FREE_PDF_MONTH_INTERVAL, 1);
+    final monthName = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ][nextAvailable.month - 1];
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('PDF Limit Reached'),
+        content: Text(
+            'Free version allows 1 PDF report every $FREE_PDF_MONTH_INTERVAL months.\n\nYour next PDF will be available in $monthName ${nextAvailable.year}.\n\nUpgrade for unlimited reports!'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Upgrade flow coming soon!')));
+            },
+            child: const Text('Upgrade'),
+          ),
+        ],
+      ),
+    );
   }
 
-  void _saveTaxReference(String v) async =>
-      (await SharedPreferences.getInstance()).setString(_taxRefKey, v);
-
-  /// Load receipts from SharedPreferences and update _lastSavedImagePath
-  Future<void> _loadReceipts() async {
-    final prefs = await SharedPreferences.getInstance();
-    final list = prefs.getStringList(_receiptsKey) ?? [];
-
-    // Build a temporary list first (can use await inside this method)
-    final tmpReceipts =
-        list.map((e) => Receipt.fromMap(jsonDecode(e))).toList();
-
-    // Figure out which saved receipt image is the most recent one
-    String? latestImagePath;
-    if (tmpReceipts.isNotEmpty) {
-      final dir = await getApplicationDocumentsDirectory();
-
-      // Scan from newest to oldest until we find a file that still exists
-      for (final r in tmpReceipts.reversed) {
-        final p = '${dir.path}/${r.filename}';
-        if (File(p).existsSync()) {
-          latestImagePath = p;
-          break;
-        }
-      }
-    }
-
-    // Now update state – NO `await` inside setState
-    setState(() {
-      _receipts
-        ..clear()
-        ..addAll(tmpReceipts);
-      _lastSavedImagePath = latestImagePath;
-    });
-  }
-
-  Future<void> _saveReceipts() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(
-        _receiptsKey, _receipts.map((r) => jsonEncode(r.toMap())).toList());
-  }
-
-  /*────────────────────── Helpers ─────────────────────*/
+  // ---------------- Utility ----------------
   Rect _shareOrigin() {
     final box = context.findRenderObject() as RenderBox;
     return box.localToGlobal(Offset.zero) & box.size;
   }
 
-  /*────────────────────── EXPENSE FLOW (unchanged) ─────────────────────*/
-  Future<void> _captureAndSaveImage() async {
-    try {
-      final XFile? picked =
-          await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
-      if (picked == null) return;
-
-      final data = await _showExpenseDialog();
-      if (data == null) return;
-
-      final dir = await getApplicationDocumentsDirectory();
-      final ts = DateTime.now().millisecondsSinceEpoch;
-      final fileBase = data['receiptType']!.replaceAll(' ', '_');
-      final fileName = '${fileBase}_$ts.jpg';
-      final savedPath = '${dir.path}/$fileName';
-      await File(picked.path).copy(savedPath);
-
-      final rec = Receipt(
-        filename: fileName,
-        receiptType: data['receiptType']!,
-        amount: data['amount']!,
-        date: data['date']!,
-        otherInfo: data['otherInfo']!,
-        taxReference: _taxRefController.text,
+  // ---------------- Open Last Image ----------------
+  Future<void> _openLastImage() async {
+    if (_lastSavedImagePath == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No image saved yet')),
       );
-
-      setState(() {
-        _receipts.add(rec);
-        _lastSavedImagePath = savedPath;
-      });
-
-      await _saveReceipts();
-      await _exportReceiptCsv();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Saved: $_currency fileName')));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Error: $_currency e')));
-    }
-  }
-
-  Future<Map<String, String>?> _showExpenseDialog() async {
-    final type = TextEditingController();
-    final amt = TextEditingController();
-    final date =
-        TextEditingController(text: DateTime.now().toString().split(' ')[0]);
-    final notes = TextEditingController();
-
-    return showDialog<Map<String, String>>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Receipt Details'),
-        content: SingleChildScrollView(
-          child: Column(children: [
-            TextField(
-                controller: type,
-                decoration: const InputDecoration(labelText: 'Type')),
-            TextField(
-              controller: amt,
-              decoration: const InputDecoration(labelText: 'Amount'),
-              keyboardType: TextInputType.number,
-            ),
-            TextField(
-                controller: date,
-                decoration: const InputDecoration(labelText: 'Date')),
-            TextField(
-                controller: notes,
-                decoration: const InputDecoration(labelText: 'Notes')),
-          ]),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, {
-              'receiptType': type.text.isEmpty ? 'Receipt' : type.text,
-              'amount': amt.text,
-              'date': date.text,
-              'otherInfo': notes.text,
-            }),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _exportAndShareCsv() async {
-    // Check limit first (unless dev mode is on)
-    if (!_devMode && !await _canExportCsv()) {
-      _showCsvLimitDialog();
-      return; // ← STOP HERE if limit reached
-    }
-
-    // Export the CSV
-    await _exportReceiptCsv();
-
-    // Increment count (only if not in dev mode)
-    if (!_devMode) {
-      await _incrementCsvExportCount();
-    }
-
-    // Share the file
-    await _shareCSV('expense_receipts.csv');
-  }
-
-  /*────────────────────── CSV Export ─────────────────────*/
-  Future<void> _exportReceiptCsv() async {
-    if (!_devMode && !await _canExportCsv()) {
-      _showCsvLimitDialog();
       return;
     }
 
-    try {
-      final rows = <List<dynamic>>[
-        ['Reference', 'File', 'Type', 'Amount', 'Date', 'Notes']
-      ];
+    await OpenFile.open(_lastSavedImagePath!);
+  }
 
-      for (var r in _receipts) {
-        rows.add([
-          r.taxReference,
-          r.filename,
-          r.receiptType,
-          r.amount,
-          r.date,
-          r.otherInfo,
-        ]);
-      }
+  Future<void> _saveReceipts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = _receipts.map((r) => r.toMap()).toList();
+    prefs.setString('receipts', jsonEncode(list));
+  }
 
-      final csv = const ListToCsvConverter().convert(rows);
-      final dir = await getApplicationDocumentsDirectory();
-      await File('${dir.path}/expense_receipts.csv').writeAsString(csv);
-
-      if (!_devMode) await _incrementCsvExportCount();
-    } catch (e) {
-      print('CSV error: $e');
+  // ignore: unused_element
+  Future<void> _loadReceipts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final dataStr = prefs.getString('receipts');
+    if (dataStr != null) {
+      final List<dynamic> list = jsonDecode(dataStr);
+      _receipts.clear();
+      _receipts.addAll(list.map((e) => Receipt.fromMap(e)));
     }
   }
+}
 
-  Future<void> _openLastImage() async {
-    if (_lastSavedImagePath != null) {
-      await OpenFile.open(_lastSavedImagePath!);
-    } else {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No image to open yet')),
-      );
-    }
-  }
+class Receipt {
+  final String filename;
+  final String receiptType;
+  final String amount;
+  final String date;
+  final String otherInfo;
 
-  /*────────────────────── Sharing helpers ─────────────────────*/
-  Future<void> _shareCSV(String which) async {
-    final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}/$which';
-    if (await File(path).exists()) {
-      await Share.shareXFiles([XFile(path)],
-          sharePositionOrigin: _shareOrigin());
-    } else {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('File not found')));
-    }
-  }
+  Receipt({
+    required this.filename,
+    required this.receiptType,
+    required this.amount,
+    required this.date,
+    required this.otherInfo,
+  });
 
-  /*────────────────────── UI ─────────────────────*/
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: GestureDetector(
-          onLongPress: _toggleDevMode,
-          child: Text(widget.title),
-        ),
-        backgroundColor: Colors.teal,
-        foregroundColor: Colors.white,
-        actions: [
-          DropdownButton<String>(
-            value: _currency,
-            dropdownColor: Colors.teal,
-            iconEnabledColor: Colors.white,
-            underline: const SizedBox(),
-            items: _currencies
-                .map((c) => DropdownMenuItem(
-                      value: c,
-                      child: Text(c,
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 18)),
-                    ))
-                .toList(),
-            onChanged: (value) {
-              if (value != null) _saveCurrency(value);
-            },
-          ),
-          const SizedBox(width: 8),
-        ],
-      ), // AppBar
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            _taxReferenceSection(),
-            _actionButtons(),
-            const SizedBox(height: 16),
-            _receiptSection(),
-            const SizedBox(height: 16),
-            const SizedBox(height: 40),
-          ],
-        ),
-      ),
-    );
-  }
+  Map<String, dynamic> toMap() => {
+        'filename': filename,
+        'receiptType': receiptType,
+        'amount': amount,
+        'date': date,
+        'otherInfo': otherInfo,
+      };
 
-  /* ---- Sub-widgets ---- */
-  Widget _taxReferenceSection() => Container(
-        color: Colors.grey[100],
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Reference',
-              style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.teal)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _taxRefController,
-            decoration: InputDecoration(
-              hintText: 'Enter your reference...',
-              filled: true,
-              fillColor: Colors.white,
-              border:
-                  OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            onChanged: _saveTaxReference,
-          ),
-        ]),
-      );
-
-  Widget _actionButtons() => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Quick Actions',
-              style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.teal)),
-          const SizedBox(height: 16),
-          _fullWidthBtn(Icons.camera_alt, 'Capture Receipt',
-              _captureAndSaveImage, Colors.teal),
-          _fullWidthBtn(Icons.file_download, 'Export Receipt CSV',
-              _exportAndShareCsv, Colors.blue),
-          _fullWidthBtn(
-              Icons.image,
-              'Open Last Receipt Image',
-              _openLastImage, // ← function reference (no quotes)
-              Colors.orange),
-          const SizedBox(height: 12),
-          _fullWidthBtn(
-            Icons.picture_as_pdf,
-            'Export PDF Report',
-            _generatePdfReport,
-            Colors.black,
-          ),
-        ]),
-      );
-
-  Widget _fullWidthBtn(IconData ic, String txt, VoidCallback fn, Color col) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: SizedBox(
-          width: double.infinity,
-          height: 56,
-          child: ElevatedButton.icon(
-            onPressed: fn,
-            icon: Icon(ic),
-            label: Text(txt),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: col,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-        ),
-      );
-
-  Widget _receiptSection() => _genericListSection(
-        title: 'Your Receipts',
-        count: _receipts.length,
-        emptyHint: 'Tap "Capture Receipt" to get started!',
-        child: ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: _receipts.length,
-          itemBuilder: (_, i) {
-            final r = _receipts[i];
-            return _receiptTile(r, i);
-          },
-        ),
-      );
-
-  Widget _receiptTile(Receipt r, int idx) => Card(
-        margin: const EdgeInsets.only(bottom: 12),
-        child: ListTile(
-          leading: const Icon(Icons.receipt_long, color: Colors.teal),
-          title: Text(r.receiptType,
-              style: const TextStyle(fontWeight: FontWeight.bold)),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Amount: $_currency${r.amount}'),
-              Text('Date: ${r.date}'),
-              if (r.otherInfo.isNotEmpty)
-                Text('Notes: ${r.otherInfo}',
-                    style: const TextStyle(fontSize: 12)),
-            ],
-          ),
-          trailing: IconButton(
-            icon: const Icon(Icons.delete, color: Colors.red),
-            onPressed: () async {
-              setState(() => _receipts.removeAt(idx));
-              await _saveReceipts();
-              await _exportReceiptCsv();
-            },
-          ),
-        ),
-      );
-
-  Widget _genericListSection({
-    required String title,
-    required int count,
-    required Widget child,
-    required String emptyHint,
-  }) {
-    final isEmpty = count == 0;
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(title,
-              style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.teal)),
-          Text('$_currency count', style: const TextStyle(color: Colors.grey)),
-        ]),
-        const SizedBox(height: 16),
-        if (isEmpty)
-          Container(
-            padding: const EdgeInsets.all(40),
-            decoration: BoxDecoration(
-                color: Colors.grey[100],
-                borderRadius: BorderRadius.circular(12)),
-            child: Column(
-              children: [
-                Icon(Icons.insert_drive_file,
-                    size: 64, color: Colors.grey[400]),
-                const SizedBox(height: 16),
-                Text(emptyHint,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.grey)),
-              ],
-            ),
-          )
-        else
-          child,
-      ]),
+  factory Receipt.fromMap(dynamic map) {
+    final m = Map<String, dynamic>.from(map as Map);
+    return Receipt(
+      filename: (m['filename'] ?? '').toString(),
+      receiptType: (m['receiptType'] ?? '').toString(),
+      amount: (m['amount'] ?? '').toString(),
+      date: (m['date'] ?? '').toString(),
+      otherInfo: (m['otherInfo'] ?? '').toString(),
     );
   }
 }
