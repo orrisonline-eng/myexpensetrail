@@ -1,6 +1,6 @@
 {
-    "name": "mytaxtrail",
-    "short_name": "mytaxtrail",
+    "name": "MyExpenseTrail",
+    "short_name": "MyExpenseTrail",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

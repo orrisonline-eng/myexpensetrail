@@ -1,4 +1,4 @@
-# mytaxtrail
+# MyExpenseTrail
 
 A new Flutter project.
 

@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "mytaxtrail" "\0"
+            VALUE "FileDescription", "MyExpenseTrail" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "mytaxtrail" "\0"
+            VALUE "InternalName", "MyExpenseTrail" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2025 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "mytaxtrail.exe" "\0"
-            VALUE "ProductName", "mytaxtrail" "\0"
+            VALUE "OriginalFilename", "MyExpenseTrail.exe" "\0"
+            VALUE "ProductName", "MyExpenseTrail" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

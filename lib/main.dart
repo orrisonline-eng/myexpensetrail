@@ -6,7 +6,8 @@
 
 import 'dart:convert';
 import 'dart:io';
-
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:flutter/services.dart';
 import 'package:csv/csv.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -18,6 +19,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+// Ensure these files exist in your project
 import 'legal_links.dart';
 import 'pro_limits.dart';
 import 'purchase_service.dart';
@@ -66,7 +68,14 @@ class _MyHomePageState extends State<MyHomePage> {
 
   final TextEditingController _budgetController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
+
+  final TextRecognizer _textRecognizer = TextRecognizer(
+    script: TextRecognitionScript.latin,
+  );
+
   final List<Receipt> _receipts = [];
+
+  bool _isScanningStatement = false;
 
   String? _lastSavedImagePath;
   String _currency = '£';
@@ -123,6 +132,7 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   void dispose() {
     _budgetController.dispose();
+    _textRecognizer.close();
     super.dispose();
   }
 
@@ -189,7 +199,7 @@ class _MyHomePageState extends State<MyHomePage> {
             icon: const Icon(Icons.upgrade),
             tooltip: 'Upgrade to Pro',
             onPressed: () => _showUpgrade(
-              'Upgrade to MyExpenseTrail Pro after your 15-day free trial.',
+              'You are currently in your 15-day free trial. You can subscribe anytime to keep Pro access after the trial ends.',
             ),
           ),
           DropdownButton<String>(
@@ -225,7 +235,7 @@ class _MyHomePageState extends State<MyHomePage> {
             _actionButtons(),
             const SizedBox(height: 16),
             _receiptSection(),
-            const LegalLinks(),
+            const LegalLinks(), // Ensure legal_links.dart contains this widget
           ],
         ),
       ),
@@ -332,7 +342,12 @@ class _MyHomePageState extends State<MyHomePage> {
           const SizedBox(height: 12),
           TextField(
             controller: _budgetController,
-            keyboardType: TextInputType.number,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(
+                RegExp(r'^\d*\.?\d{0,2}'),
+              ),
+            ],
             onChanged: (value) async {
               await _saveBudget(value);
               setState(() {});
@@ -413,6 +428,14 @@ class _MyHomePageState extends State<MyHomePage> {
               Colors.teal,
             ),
             _fullWidthBtn(
+              Icons.document_scanner_outlined,
+              _isScanningStatement
+                  ? 'Scanning Bank Screenshot...'
+                  : 'Scan Bank Screenshot',
+              _scanBankScreenshot,
+              Colors.indigo,
+            ),
+            _fullWidthBtn(
               Icons.file_download,
               'Export Expense CSV',
               _exportReceiptCsv,
@@ -467,6 +490,7 @@ class _MyHomePageState extends State<MyHomePage> {
           itemBuilder: (_, i) => _receiptTile(_receipts[i], i),
         ),
       );
+
   Widget _receiptTile(Receipt r, int idx) => Card(
         margin: const EdgeInsets.only(bottom: 12),
         child: ListTile(
@@ -578,6 +602,67 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
+  Future<void> _scanBankScreenshot() async {
+    if (!_checkAccess() || _isScanningStatement) return;
+
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 100,
+      );
+
+      if (picked == null) return;
+
+      setState(() => _isScanningStatement = true);
+
+      final inputImage = InputImage.fromFilePath(picked.path);
+
+      final recognizedText = await _textRecognizer.processImage(inputImage);
+
+      if (!mounted) return;
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: const Text('OCR Test Result'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  recognizedText.text.trim().isEmpty
+                      ? 'No text was detected.'
+                      : recognizedText.text,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      );
+    } catch (error, stackTrace) {
+      debugPrint('OCR error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not scan screenshot: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningStatement = false);
+      }
+    }
+  }
+
   Future<void> _captureAndSaveImage() async {
     if (!_checkAccess()) return;
 
@@ -654,7 +739,13 @@ class _MyHomePageState extends State<MyHomePage> {
               TextField(
                 controller: amt,
                 decoration: const InputDecoration(labelText: 'Amount'),
-                keyboardType: TextInputType.number,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(
+                    RegExp(r'^\d*\.?\d{0,2}'),
+                  ),
+                ],
               ),
               TextField(
                 controller: date,
@@ -804,8 +895,8 @@ class _MyHomePageState extends State<MyHomePage> {
       builder: (_) => AlertDialog(
         title: const Text('Free trial ended'),
         content: const Text('Your 15-day free trial has ended.\n\n'
-            'Continue using MyExpenseTrail for £2.99/month or the local equivalent shown by App Store or Google Play unless cancelled.\n\n'
-            'Your subscription renews automatically until cancelled. You can cancel anytime from your App Store or Google Play subscription settings.'),
+            'Continue using MyExpenseTrail for £2.99/month or the local equivalent shown by your App Store unless cancelled.\n\n'
+            'Your subscription renews automatically until cancelled. You can cancel anytime from your App Store subscription settings.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -815,10 +906,10 @@ class _MyHomePageState extends State<MyHomePage> {
             onPressed: () {
               Navigator.pop(context);
               _showUpgrade(
-                'Your 15-day free trial has ended. Continue for £2.99/month or the local equivalent shown by App Store or Google Play unless cancelled.',
+                'Your 15-day free trial has ended. Continue for £2.99/month or the local equivalent shown by your App Store unless cancelled.',
               );
             },
-            child: const Text('Start 15-Day Free Trial'),
+            child: const Text('Upgrade to Pro'),
           ),
         ],
       ),
@@ -838,7 +929,7 @@ class _MyHomePageState extends State<MyHomePage> {
               Text(msg),
               const SizedBox(height: 16),
               const Text(
-                '15 days free. Then £2.99/month or the local equivalent shown by App Store or Google Play unless cancelled.',
+                '15 days free. Then £2.99/month or the local equivalent shown by your App Store unless cancelled.',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
@@ -854,9 +945,9 @@ class _MyHomePageState extends State<MyHomePage> {
               const SizedBox(height: 8),
               const Text(
                 'Your 15-day free trial begins immediately after subscribing.\n\n'
-                'Unless cancelled at least 24 hours before the end of the trial, your subscription automatically renews at £2.99/month or the local equivalent shown by App Store or Google Play.\n\n'
-                'Payment will be charged to your App Store or Google Play account after the free trial ends.\n\n'
-                'You can manage or cancel your subscription anytime in your App Store or Google Play subscription settings.',
+                'Unless cancelled at least 24 hours before the end of the trial, your subscription automatically renews at £2.99/month or the local equivalent.\n\n'
+                'Payment will be charged to your App Store account after the free trial ends.\n\n'
+                'You can manage or cancel your subscription anytime in your App Store subscription settings.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               TextButton(
@@ -892,13 +983,33 @@ class _MyHomePageState extends State<MyHomePage> {
             child: const Text('Restore'),
           ),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(context);
+
+              bool success = false;
+              try {
+                // success = await PurchaseService.instance.purchase();
+                success = false;
+              } catch (e) {
+                debugPrint('Purchase error: $e');
+              }
+
+              if (!mounted) return;
+              final isPro = await ProLimits.isPro();
+
+              setState(() => _isProUser = isPro);
+
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Upgrade flow coming soon')),
+                SnackBar(
+                  content: Text(
+                    success || isPro
+                        ? 'Pro activated'
+                        : 'Purchase was not completed',
+                  ),
+                ),
               );
             },
-            child: const Text('Start 15-Day Free Trial'),
+            child: const Text('Subscribe'),
           ),
         ],
       ),

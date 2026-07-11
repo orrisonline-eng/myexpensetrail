@@ -23,8 +23,8 @@ class ProIap {
   ProIap._(); // no instances
 
   /// ✅ CHANGE THIS ONLY if your product id changes in App Store Connect / Play Console
-  static const String _iosProId = 'mytaxtrail_pro_monthly'; // Apple
-  static const String _androidProId = 'mytaxtrail_pro'; // Google
+  static const String _iosProId = 'MyExpenseTrail_pro_monthly'; // Apple
+  static const String _androidProId = 'MyExpenseTrail_pro'; // Google
 
   static String get proMonthlyId => Platform.isIOS ? _iosProId : _androidProId;
 
