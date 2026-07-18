@@ -260,15 +260,33 @@ class _MyHomePageState extends State<MyHomePage> {
       width: double.infinity,
       color: _trialExpired ? Colors.red[50] : Colors.teal[50],
       padding: const EdgeInsets.all(12),
-      child: Text(
-        _trialExpired
-            ? 'Your 15-day free trial has ended. Upgrade to continue.'
-            : 'Free trial: $_trialDaysLeft day${_trialDaysLeft == 1 ? '' : 's'} left',
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: _trialExpired ? Colors.red : Colors.teal,
-          fontWeight: FontWeight.bold,
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _trialExpired
+                ? 'Your 15-day free trial has ended. Upgrade to continue.'
+                : 'Free trial: $_trialDaysLeft day${_trialDaysLeft == 1 ? '' : 's'} left',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _trialExpired ? Colors.red : Colors.teal,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          if (!_isProUser) ...[
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () {
+                _showUpgrade(
+                  _trialExpired
+                      ? 'Your free trial has ended. Upgrade to Pro for £2.99/month.'
+                      : 'Upgrade to Pro now for £2.99/month.',
+                );
+              },
+              child: const Text('Upgrade to Pro'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -602,6 +620,203 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
+  int? _monthNumber(String value) {
+    const months = {
+      'jan': 1,
+      'january': 1,
+      'feb': 2,
+      'february': 2,
+      'mar': 3,
+      'march': 3,
+      'apr': 4,
+      'april': 4,
+      'may': 5,
+      'jun': 6,
+      'june': 6,
+      'jul': 7,
+      'july': 7,
+      'aug': 8,
+      'august': 8,
+      'sep': 9,
+      'september': 9,
+      'oct': 10,
+      'october': 10,
+      'nov': 11,
+      'november': 11,
+      'dec': 12,
+      'december': 12,
+    };
+
+    return months[value.toLowerCase()];
+  }
+
+  Map<String, String>? _parseOcrExpenseFromLayout(
+    RecognizedText recognizedText,
+  ) {
+    final lines = <_OcrLine>[];
+
+    for (final block in recognizedText.blocks) {
+      for (final line in block.lines) {
+        final text = line.text.trim();
+
+        if (text.isEmpty) continue;
+
+        lines.add(
+          _OcrLine(
+            text: text,
+            top: line.boundingBox.top,
+            bottom: line.boundingBox.bottom,
+            left: line.boundingBox.left,
+            right: line.boundingBox.right,
+          ),
+        );
+      }
+    }
+
+    lines.sort((a, b) {
+      final topComparison = a.top.compareTo(b.top);
+
+      if (topComparison != 0) {
+        return topComparison;
+      }
+
+      return a.left.compareTo(b.left);
+    });
+
+    final amountPattern = RegExp(
+      r'(?:£|\$|€)?\s*(\d{1,3}(?:,\d{3})*|\d+)[.,](\d{2})',
+    );
+
+    final datePattern = RegExp(
+      r'\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)?\s*'
+      r'(\d{1,2})\s+'
+      r'(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|'
+      r'January|February|March|April|May|June|July|August|'
+      r'September|October|November|December)'
+      r'(?:\s+(\d{2,4}))?\b',
+      caseSensitive: false,
+    );
+
+    final ignoredPattern = RegExp(
+      r'^(?:'
+      r'current account|available balance|account balance|'
+      r'all|out|in|transactions|pending|'
+      r'\d{1,2}:\d{2}|<'
+      r')$',
+      caseSensitive: false,
+    );
+
+    final amountCandidates = <_AmountCandidate>[];
+
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final matches = amountPattern.allMatches(line.text);
+
+      for (final match in matches) {
+        final whole = match.group(1)!.replaceAll(',', '');
+        final decimal = match.group(2)!;
+        final value = double.tryParse('$whole.$decimal');
+
+        if (value == null || value <= 0) continue;
+
+        amountCandidates.add(
+          _AmountCandidate(
+            amount: value,
+            lineIndex: index,
+            top: line.top,
+            text: line.text,
+          ),
+        );
+      }
+    }
+
+    if (amountCandidates.isEmpty) {
+      return null;
+    }
+
+    /*
+    Prefer amounts lower down the screenshot.
+
+    This usually avoids selecting the account balance near the top.
+  */
+    amountCandidates.sort(
+      (a, b) => b.top.compareTo(a.top),
+    );
+
+    for (final candidate in amountCandidates) {
+      final amountLineIndex = candidate.lineIndex;
+
+      String? merchant;
+      String? date;
+
+      /*
+      Search upward from the amount. The nearest useful line is usually
+      the merchant.
+    */
+      for (var index = amountLineIndex - 1; index >= 0; index--) {
+        final line = lines[index].text.trim();
+
+        if (ignoredPattern.hasMatch(line)) continue;
+        if (amountPattern.hasMatch(line)) continue;
+        if (datePattern.hasMatch(line)) continue;
+        if (line.length < 3) continue;
+
+        merchant = line;
+        break;
+      }
+
+      /*
+      Search upward for the nearest date.
+    */
+      for (var index = amountLineIndex - 1; index >= 0; index--) {
+        final match = datePattern.firstMatch(lines[index].text);
+
+        if (match == null) continue;
+
+        final day = int.tryParse(match.group(1)!);
+        final month = _monthNumber(match.group(2)!);
+
+        if (day == null || month == null) continue;
+
+        var year = DateTime.now().year;
+        final yearText = match.group(3);
+
+        if (yearText != null) {
+          year = int.tryParse(yearText) ?? year;
+
+          if (year < 100) {
+            year += 2000;
+          }
+        }
+
+        date = '${day.toString().padLeft(2, '0')}/'
+            '${month.toString().padLeft(2, '0')}/'
+            '$year';
+
+        break;
+      }
+
+      if (merchant == null) {
+        continue;
+      }
+
+      final now = DateTime.now();
+
+      date ??= '${now.day.toString().padLeft(2, '0')}/'
+          '${now.month.toString().padLeft(2, '0')}/'
+          '${now.year}';
+
+      return {
+        'receiptType': merchant,
+        'amount': candidate.amount.toStringAsFixed(2),
+        'date': date,
+        'otherInfo': 'Imported from bank screenshot',
+      };
+    }
+
+    return null;
+  }
+
   Future<void> _scanBankScreenshot() async {
     if (!_checkAccess() || _isScanningStatement) return;
 
@@ -620,26 +835,107 @@ class _MyHomePageState extends State<MyHomePage> {
       final recognizedText = await _textRecognizer.processImage(inputImage);
 
       if (!mounted) return;
+      final parsedExpense = _parseOcrExpenseFromLayout(recognizedText);
 
       await showDialog<void>(
         context: context,
         builder: (dialogContext) {
           return AlertDialog(
-            title: const Text('OCR Test Result'),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  recognizedText.text.trim().isEmpty
-                      ? 'No text was detected.'
-                      : recognizedText.text,
-                ),
-              ),
+            title: const Text('Review OCR Result'),
+            content: SingleChildScrollView(
+              child: parsedExpense == null
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'No expense could be identified automatically.',
+                        ),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Raw OCR text:',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(recognizedText.text),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'Check the detected information:',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Merchant: ${parsedExpense['receiptType']}',
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Amount: $_currency${parsedExpense['amount']}',
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Date: ${parsedExpense['date']}',
+                        ),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Review the details, then save the expense.',
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                        const SizedBox(height: 16),
+                        ExpansionTile(
+                          title: const Text('Show raw OCR text'),
+                          tilePadding: EdgeInsets.zero,
+                          children: [
+                            SelectableText(recognizedText.text),
+                          ],
+                        ),
+                      ],
+                    ),
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Close'),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final receiptType =
+                      (parsedExpense?['receiptType'] ?? '').toString().trim();
+                  final amount =
+                      (parsedExpense?['amount'] ?? '').toString().trim();
+                  final date = (parsedExpense?['date'] ?? '').toString().trim();
+
+                  final receipt = Receipt(
+                    filename: '',
+                    receiptType:
+                        receiptType.isEmpty ? 'Bank transaction' : receiptType,
+                    amount: amount.isEmpty ? '0' : amount,
+                    date: date.isEmpty
+                        ? DateTime.now().toString().split(' ').first
+                        : date,
+                    otherInfo: 'Imported from bank screenshot',
+                  );
+
+                  setState(() {
+                    _receipts.add(receipt);
+                  });
+
+                  Navigator.pop(dialogContext);
+
+                  await _saveReceipts();
+
+                  if (!mounted) return;
+
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Expense saved'),
+                    ),
+                  );
+                },
+                child: const Text('Save Expense'),
               ),
             ],
           );
@@ -663,29 +959,406 @@ class _MyHomePageState extends State<MyHomePage> {
     }
   }
 
+  Map<String, String> _parseReceiptOcrFromLayout(
+    RecognizedText recognizedText,
+  ) {
+    final lines = <_ReceiptOcrLine>[];
+
+    for (final block in recognizedText.blocks) {
+      for (final line in block.lines) {
+        final text = line.text.trim();
+
+        if (text.isEmpty) continue;
+
+        lines.add(
+          _ReceiptOcrLine(
+            text: text,
+            top: line.boundingBox.top,
+            left: line.boundingBox.left,
+            right: line.boundingBox.right,
+            bottom: line.boundingBox.bottom,
+          ),
+        );
+      }
+    }
+
+    lines.sort((a, b) {
+      final vertical = a.top.compareTo(b.top);
+
+      if (vertical != 0) return vertical;
+
+      return a.left.compareTo(b.left);
+    });
+
+    final merchant = _findReceiptMerchant(lines);
+    final amount = _findReceiptTotal(lines);
+    final date = _extractReceiptDate(
+      lines.map((line) => line.text).toList(),
+    );
+
+    final now = DateTime.now();
+
+    return {
+      'receiptType': merchant ?? 'Receipt purchase',
+      'amount': amount ?? '',
+      'date': date ??
+          '${now.day.toString().padLeft(2, '0')}/'
+              '${now.month.toString().padLeft(2, '0')}/'
+              '${now.year}',
+      'otherInfo': 'Scanned from receipt',
+    };
+  }
+
+  String? _findReceiptMerchant(
+    List<_ReceiptOcrLine> lines,
+  ) {
+    if (lines.isEmpty) return null;
+
+    final knownMerchants = <String>[
+      'TESCO',
+      'ASDA',
+      'ALDI',
+      'LIDL',
+      'MORRISONS',
+      'SAINSBURY',
+      'SAINSBURYS',
+      'WAITROSE',
+      'COSTCO',
+      'AMAZON',
+      'ARGOS',
+      'BOOTS',
+      'SUPERDRUG',
+      'PRIMARK',
+      'MARKS & SPENCER',
+      'M&S',
+      'B&M',
+      'HOME BARGAINS',
+      'ICELAND',
+      'CO-OP',
+      'COOP',
+    ];
+
+    final ignoredPattern = RegExp(
+      r'\b('
+      r'receipt|invoice|vat|tax|customer copy|'
+      r'thank you|welcome|subtotal|total|change|'
+      r'cash|card|visa|mastercard|debit|credit|'
+      r'approved|telephone|phone|www\.|http|email|'
+      r'store|checkout|clubcard|points|balance|'
+      r'authorisation|merchant|aid|number'
+      r')\b',
+      caseSensitive: false,
+    );
+
+    final maxTop = lines
+        .map((line) => line.bottom)
+        .fold<double>(0, (a, b) => a > b ? a : b);
+
+    final topLimit = maxTop * 0.35;
+
+    _ScoredText? best;
+
+    for (final line in lines) {
+      final text = line.text.trim();
+      final upper = text.toUpperCase();
+
+      if (line.top > topLimit) continue;
+      if (text.length < 3 || text.length > 45) continue;
+      if (ignoredPattern.hasMatch(text)) continue;
+      if (RegExp(r'^\d+$').hasMatch(text)) continue;
+      if (RegExp(r'^[£$€\d\s.,-]+$').hasMatch(text)) continue;
+
+      var score = 0;
+
+      for (final merchant in knownMerchants) {
+        if (upper.contains(merchant)) {
+          score += 200;
+        }
+      }
+
+      final letterCount = RegExp(r'[A-Za-z]').allMatches(text).length;
+      final digitCount = RegExp(r'\d').allMatches(text).length;
+
+      if (letterCount >= 3) score += 30;
+      if (digitCount == 0) score += 20;
+      if (text == upper) score += 25;
+      if (text.length <= 20) score += 15;
+
+      score += (100 - line.top.clamp(0, 100)).round();
+
+      if (RegExp(r'[\\|{}\[\]_^~]').hasMatch(text)) {
+        score -= 50;
+      }
+
+      if (best == null || score > best.score) {
+        best = _ScoredText(
+          text: text,
+          score: score,
+        );
+      }
+    }
+
+    return best?.text;
+  }
+
+  String? _findReceiptTotal(
+    List<_ReceiptOcrLine> lines,
+  ) {
+    final amountPattern = RegExp(
+      r'(?:£|\$|€)?\s*'
+      r'(\d{1,3}(?:,\d{3})*|\d+)'
+      r'[.,](\d{2})',
+    );
+
+    final strongTotalPattern = RegExp(
+      r'\b('
+      r'grand total|total paid|amount paid|'
+      r'amount due|balance due|total'
+      r')\b',
+      caseSensitive: false,
+    );
+
+    final secondaryPattern = RegExp(
+      r'\b(card|payment|paid)\b',
+      caseSensitive: false,
+    );
+
+    final ignoredPattern = RegExp(
+      r'\b('
+      r'subtotal|saving|savings|promotion|promotions|'
+      r'discount|change|cashback|vat|tax|'
+      r'points|balance|clubcard'
+      r')\b',
+      caseSensitive: false,
+    );
+
+    _ScoredAmount? best;
+
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+
+      if (ignoredPattern.hasMatch(line.text)) continue;
+
+      final nearbyLines = <_ReceiptOcrLine>[line];
+
+      if (index > 0) {
+        nearbyLines.add(lines[index - 1]);
+      }
+
+      if (index + 1 < lines.length) {
+        nearbyLines.add(lines[index + 1]);
+      }
+
+      final contextText = nearbyLines.map((item) => item.text).join(' ');
+
+      for (final match in amountPattern.allMatches(line.text)) {
+        final whole = match.group(1)!.replaceAll(',', '');
+        final decimals = match.group(2)!;
+        final value = double.tryParse('$whole.$decimals');
+
+        if (value == null || value <= 0) continue;
+
+        var score = 0;
+
+        final upper = line.text.toUpperCase();
+
+        if (upper.contains('GRAND TOTAL')) {
+          score += 1500;
+        }
+
+        if (upper.contains('TOTAL(INCL')) {
+          score += 1200;
+        }
+
+        if (upper.contains('TOTAL')) {
+          score += 1000;
+        }
+
+        if (strongTotalPattern.hasMatch(line.text)) {
+          score += 600;
+        } else if (strongTotalPattern.hasMatch(contextText)) {
+          score += 400;
+        }
+
+        if (secondaryPattern.hasMatch(line.text)) {
+          score += 150;
+        } else if (secondaryPattern.hasMatch(contextText)) {
+          score += 100;
+        }
+
+        if (ignoredPattern.hasMatch(contextText)) {
+          score -= 250;
+        }
+
+        if (upper.contains('SUBTOTAL')) {
+          score -= 1000;
+        }
+
+        if (upper.contains('ITEM')) {
+          score -= 300;
+        }
+
+        if (line.text.contains('£') ||
+            line.text.contains('\$') ||
+            line.text.contains('€')) {
+          score += 30;
+        }
+
+        score += line.top.round();
+
+        if (best == null || score > best.score) {
+          best = _ScoredAmount(
+            value: value,
+            score: score,
+          );
+        }
+      }
+    }
+
+    return best?.value.toStringAsFixed(2);
+  }
+
+  String? _extractReceiptDate(List<String> lines) {
+    final numericDatePattern = RegExp(
+      r'\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b',
+    );
+
+    final monthDatePattern = RegExp(
+      r'\b(\d{1,2})\s+'
+      r'(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|'
+      r'January|February|March|April|May|June|July|August|'
+      r'September|October|November|December)'
+      r'(?:\s+(\d{2,4}))?\b',
+      caseSensitive: false,
+    );
+
+    for (final line in lines) {
+      final numericMatch = numericDatePattern.firstMatch(line);
+
+      if (numericMatch != null) {
+        final day = int.tryParse(numericMatch.group(1)!);
+        final month = int.tryParse(numericMatch.group(2)!);
+        var year = int.tryParse(numericMatch.group(3)!) ?? DateTime.now().year;
+
+        if (year < 100) {
+          year += year >= 70 ? 1900 : 2000;
+        }
+
+        if (day != null && month != null && _isValidDate(year, month, day)) {
+          return '${day.toString().padLeft(2, '0')}/'
+              '${month.toString().padLeft(2, '0')}/'
+              '$year';
+        }
+      }
+
+      final monthMatch = monthDatePattern.firstMatch(line);
+
+      if (monthMatch != null) {
+        final day = int.tryParse(monthMatch.group(1)!);
+        final month = _monthNumber(monthMatch.group(2)!);
+
+        var year = DateTime.now().year;
+        final yearText = monthMatch.group(3);
+
+        if (yearText != null) {
+          year = int.tryParse(yearText) ?? year;
+
+          if (year < 100) {
+            year += year >= 70 ? 1900 : 2000;
+          }
+        }
+
+        if (day != null && month != null && _isValidDate(year, month, day)) {
+          return '${day.toString().padLeft(2, '0')}/'
+              '${month.toString().padLeft(2, '0')}/'
+              '$year';
+        }
+      }
+    }
+
+    return null;
+  }
+
+  bool _isValidDate(int year, int month, int day) {
+    try {
+      final value = DateTime(year, month, day);
+
+      return value.year == year && value.month == month && value.day == day;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _captureAndSaveImage() async {
     if (!_checkAccess()) return;
 
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Wrap(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('Take receipt photo'),
+                onTap: () {
+                  Navigator.pop(sheetContext, ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Choose receipt image'),
+                onTap: () {
+                  Navigator.pop(sheetContext, ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (source == null) return;
+
     try {
       final XFile? picked = await _picker.pickImage(
-        source: ImageSource.camera,
-        imageQuality: 85,
+        source: source,
+        imageQuality: 90,
       );
 
       if (picked == null) return;
 
-      final data = await _showExpenseDialog();
+      setState(() => _isScanningStatement = true);
+
+      final inputImage = InputImage.fromFilePath(picked.path);
+
+      final recognizedText = await _textRecognizer.processImage(inputImage);
+
+      final detectedExpense = _parseReceiptOcrFromLayout(recognizedText);
+
+      if (!mounted) return;
+
+      final data = await _showExpenseDialog(
+        initial: detectedExpense,
+      );
+
       if (data == null) return;
 
       final dir = await getApplicationDocumentsDirectory();
-      final ts = DateTime.now().millisecondsSinceEpoch;
-      final fileBase = data['receiptType']!.replaceAll(' ', '_');
-      final fileName = '${fileBase}_$ts.jpg';
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+
+      final safeName = data['receiptType']!
+          .trim()
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_');
+
+      final fileName =
+          '${safeName.isEmpty ? 'receipt' : safeName}_$timestamp.jpg';
+
       final savedPath = '${dir.path}/$fileName';
 
       await File(picked.path).copy(savedPath);
 
-      final rec = Receipt(
+      final receipt = Receipt(
         filename: fileName,
         receiptType: data['receiptType']!,
         amount: data['amount']!,
@@ -694,41 +1367,78 @@ class _MyHomePageState extends State<MyHomePage> {
       );
 
       setState(() {
-        _receipts.add(rec);
+        _receipts.add(receipt);
         _lastSavedImagePath = savedPath;
       });
 
       await _saveReceipts();
 
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Expense saved: $_currency${rec.amount}')),
+        SnackBar(
+          content: Text(
+            'Expense saved: $_currency${receipt.amount}',
+          ),
+        ),
       );
-    } catch (e) {
+    } catch (error, stackTrace) {
+      debugPrint('Receipt OCR error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
+        const SnackBar(
+          content: Text(
+            'The receipt could not be scanned. '
+            'You can still enter it manually.',
+          ),
+        ),
       );
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningStatement = false);
+      }
     }
   }
 
-  Future<Map<String, String>?> _showExpenseDialog({Receipt? existing}) async {
+  Future<Map<String, String>?> _showExpenseDialog({
+    Receipt? existing,
+    Map<String, String>? initial,
+  }) async {
     final now = DateTime.now();
 
-    final type = TextEditingController(text: existing?.receiptType ?? '');
-    final amt = TextEditingController(text: existing?.amount ?? '');
+    final type = TextEditingController(
+      text: existing?.receiptType ?? initial?['receiptType'] ?? '',
+    );
+
+    final amt = TextEditingController(
+      text: existing?.amount ?? initial?['amount'] ?? '',
+    );
 
     final date = TextEditingController(
       text: existing?.date ??
-          '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
+          initial?['date'] ??
+          '${now.day.toString().padLeft(2, '0')}/'
+              '${now.month.toString().padLeft(2, '0')}/'
+              '${now.year}',
     );
 
-    final notes = TextEditingController(text: existing?.otherInfo ?? '');
+    final notes = TextEditingController(
+      text: existing?.otherInfo ?? initial?['otherInfo'] ?? '',
+    );
 
     return showDialog<Map<String, String>>(
       context: context,
       builder: (_) => AlertDialog(
-        title: Text(existing == null ? 'Expense Details' : 'Edit Expense'),
+        title: Text(
+          existing != null
+              ? 'Edit Expense'
+              : initial != null
+                  ? 'Review Scanned Receipt'
+                  : 'Expense Details',
+        ),
         content: SingleChildScrollView(
           child: Column(
             children: [
@@ -738,7 +1448,11 @@ class _MyHomePageState extends State<MyHomePage> {
               ),
               TextField(
                 controller: amt,
-                decoration: const InputDecoration(labelText: 'Amount'),
+                decoration: const InputDecoration(
+                  labelText: 'Amount',
+                  helperText:
+                      '⚠️ Please check the scanned amount before saving.',
+                ),
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [
@@ -1074,4 +1788,70 @@ class Receipt {
       otherInfo: (m['otherInfo'] ?? '').toString(),
     );
   }
+}
+
+class _OcrLine {
+  const _OcrLine({
+    required this.text,
+    required this.top,
+    required this.bottom,
+    required this.left,
+    required this.right,
+  });
+
+  final String text;
+  final double top;
+  final double bottom;
+  final double left;
+  final double right;
+}
+
+class _AmountCandidate {
+  const _AmountCandidate({
+    required this.amount,
+    required this.lineIndex,
+    required this.top,
+    required this.text,
+  });
+
+  final double amount;
+  final int lineIndex;
+  final double top;
+  final String text;
+}
+
+class _ReceiptOcrLine {
+  const _ReceiptOcrLine({
+    required this.text,
+    required this.top,
+    required this.left,
+    required this.right,
+    required this.bottom,
+  });
+
+  final String text;
+  final double top;
+  final double left;
+  final double right;
+  final double bottom;
+}
+
+class _ScoredText {
+  const _ScoredText({
+    required this.text,
+    required this.score,
+  });
+
+  final String text;
+  final int score;
+}
+
+class _ScoredAmount {
+  const _ScoredAmount({
+    required this.value,
+    required this.score,
+  });
+
+  final double value;
+  final int score;
 }
