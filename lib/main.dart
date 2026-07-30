@@ -1696,35 +1696,63 @@ class _MyHomePageState extends State<MyHomePage> {
             },
             child: const Text('Restore'),
           ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(context);
+         ElevatedButton(
+  onPressed: () async {
+    Navigator.pop(context);
 
-              bool success = false;
-              try {
-                // success = await PurchaseService.instance.purchase();
-                success = false;
-              } catch (e) {
-                debugPrint('Purchase error: $e');
-              }
+    final bool started =
+        await PurchaseService.instance.buyProMonthly();
 
-              if (!mounted) return;
-              final isPro = await ProLimits.isPro();
+    if (!mounted) return;
 
-              setState(() => _isProUser = isPro);
+    if (!started) {
+      final String? error = PurchaseService.instance.lastError;
 
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    success || isPro
-                        ? 'Pro activated'
-                        : 'Purchase was not completed',
-                  ),
-                ),
-              );
-            },
-            child: const Text('Subscribe'),
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error?.isNotEmpty == true
+                ? error!
+                : 'Unable to start the purchase. Please try again.',
           ),
+        ),
+      );
+
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Purchase started. Complete the purchase in the App Store.',
+        ),
+      ),
+    );
+
+    for (var attempt = 0; attempt < 60; attempt++) {
+      await Future<void>.delayed(
+        const Duration(seconds: 1),
+      );
+
+      final bool isPro = await ProLimits.isPro();
+
+      if (!mounted) return;
+
+      if (isPro) {
+        setState(() => _isProUser = true);
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Pro activated successfully'),
+          ),
+        );
+
+        break;
+      }
+    }
+  },
+  child: const Text('Subscribe'),
+),
         ],
       ),
     );
