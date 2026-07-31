@@ -1,7 +1,7 @@
 /*
   MyExpenseTrail
   Budget-focused expense tracker with weekly/monthly budget option
-  and 15-day free trial.
+  and 2-week free trial.
 */
 
 import 'dart:convert';
@@ -55,7 +55,7 @@ class _MyHomePageState extends State<MyHomePage> {
   bool _isProUser = false;
   bool _devMode = false;
 
-  static const int freeTrialDays = 15;
+  static const int freeTrialDays = 14;
   static const String _trialStartDateKey = 'trialStartDate';
   static const String _budgetKey = 'budgetAmount';
   static const String _budgetPeriodKey = 'budgetPeriod';
@@ -199,7 +199,7 @@ class _MyHomePageState extends State<MyHomePage> {
             icon: const Icon(Icons.upgrade),
             tooltip: 'Upgrade to Pro',
             onPressed: () => _showUpgrade(
-              'You are currently in your 15-day free trial. You can subscribe anytime to keep Pro access after the trial ends.',
+              'You are currently in your 2-week free trial. You can subscribe anytime to keep Pro access after the trial ends.',
             ),
           ),
           DropdownButton<String>(
@@ -265,7 +265,7 @@ class _MyHomePageState extends State<MyHomePage> {
         children: [
           Text(
             _trialExpired
-                ? 'Your 15-day free trial has ended. Upgrade to continue.'
+                ? 'Your 2-week free trial has ended. Upgrade to continue.'
                 : 'Free trial: $_trialDaysLeft day${_trialDaysLeft == 1 ? '' : 's'} left',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -1608,7 +1608,7 @@ class _MyHomePageState extends State<MyHomePage> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Free trial ended'),
-        content: const Text('Your 15-day free trial has ended.\n\n'
+        content: const Text('Your 2-week free trial has ended.\n\n'
             'Continue using MyExpenseTrail for £2.99/month or the local equivalent shown by your App Store unless cancelled.\n\n'
             'Your subscription renews automatically until cancelled. You can cancel anytime from your App Store subscription settings.'),
         actions: [
@@ -1620,7 +1620,7 @@ class _MyHomePageState extends State<MyHomePage> {
             onPressed: () {
               Navigator.pop(context);
               _showUpgrade(
-                'Your 15-day free trial has ended. Continue for £2.99/month or the local equivalent shown by your App Store unless cancelled.',
+                'Your 2-week free trial has ended. Continue for £2.99/month or the local equivalent shown by your App Store unless cancelled.',
               );
             },
             child: const Text('Upgrade to Pro'),
@@ -1634,7 +1634,7 @@ class _MyHomePageState extends State<MyHomePage> {
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('Start your 15-day free trial'),
+        title: const Text('Start your 2-week free trial'),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1643,7 +1643,7 @@ class _MyHomePageState extends State<MyHomePage> {
               Text(msg),
               const SizedBox(height: 16),
               const Text(
-                '15 days free. Then £2.99/month or the local equivalent shown by your App Store unless cancelled.',
+                '2-week free trial. Then £2.99/month or the local equivalent shown by your App Store unless cancelled.',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
@@ -1658,7 +1658,7 @@ class _MyHomePageState extends State<MyHomePage> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Your 15-day free trial begins immediately after subscribing.\n\n'
+                'Your 2-week free trial begins immediately after subscribing.\n\n'
                 'Unless cancelled at least 24 hours before the end of the trial, your subscription automatically renews at £2.99/month or the local equivalent.\n\n'
                 'Payment will be charged to your App Store account after the free trial ends.\n\n'
                 'You can manage or cancel your subscription anytime in your App Store subscription settings.',
